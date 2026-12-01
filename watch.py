@@ -166,7 +166,7 @@ def listing(props):
         st = "✅ đã đăng ký" if reg else ("🟢 đang mở" if is_open(e, now) else "⏳ chưa mở")
         diem = " ".join(f"+{p}đ" for p in sorted({o["diem"] for o in e["opts"]}, reverse=True))
         lines.append(f"{st} · Mã {e['id']} · Điều {e['dieu']} · {diem}\n{e['title']}\n"
-                     f"Tổ chức {fmt(e['bdsk'], False)} ({e['gio']}) · đăng ký {fmt(e['bd'], False)} → {fmt(e['kt'], False)}")
+                     f"Tổ chức {fmt(e['bdsk'], False)} ({e['gio']}) · {e['diadiem']}\nĐăng ký {fmt(e['bd'], False)} → {fmt(e['kt'], False)}")
         if is_open(e, now) and not reg and (r := reg_rows(e)):
             rows.append([(f"{r[0][0][0]} · {e['title'][:22]}", r[0][0][1])])
     return ("\n\n".join(lines) or "Không có sự kiện nào đang mở hoặc sắp mở hợp với sếp."), rows
@@ -380,7 +380,8 @@ def selftest():
     ((_, rows),) = diff(props(350, [a, c]), s2)  # c mo cong -> co nut
     assert rows == [[("✅ Đăng ký +3đ", "dk:3")]], rows
     text, rows = listing(props(350, [a, c]))  # a da qua han -> khong hien
-    assert "Mã 3" in text and "đang mở" in text and "Mã 1" not in text and rows == [[("✅ Đăng ký +3đ · SK3", "dk:3")]], text
+    assert "Mã 3" in text and "(8 giờ 30) · HT\nĐăng ký" in text and "đang mở" in text and "Mã 1" not in text, text  # co dia diem
+    assert rows == [[("✅ Đăng ký +3đ · SK3", "dk:3")]], rows
     reg = props(150, [a]) | {"kqdg": [{"IDTRALOI": 9}]}  # da dang ky -> bao "da dang ky", khong nut
     text, rows = listing(reg)
     assert "đã đăng ký" in text and not rows, text
