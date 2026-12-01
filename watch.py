@@ -4,11 +4,12 @@ Chay:  python watch.py            (lap mai)
        python watch.py --selftest (tu kiem logic, khong goi mang)
 """
 import json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).parent
 STATE = HERE / "state.json"
+VN = timezone(timedelta(hours=7))  # GitHub chay gio UTC, phai co dinh gio VN
 BASE = "https://renluyensv.ou.edu.vn/20261"  # doi so hoc ky (20261 -> 20262...) trong .env
 
 
@@ -59,8 +60,7 @@ def events(props):
                 yield {
                     "id": c["ID"],
                     "title": re.sub(r"<[^>]+>", " ", str(c.get("CAUHOI") or "")).strip(),
-                    "dieu": dieu.get("STTDIEU"),
-                    "diem": c.get("DIEMMAX"),
+                    "dieu": dieu.get("STTDIEU"),                    "diem": c.get("DIEMMAX"),
                     "bd": c.get("THOIGIANBDDKY"),
                     "kt": c.get("THOIGIANKTDKY"),
                     "ok": c.get("DADUYET") == 1,
@@ -69,7 +69,13 @@ def events(props):
                                   if isinstance(s, str) and s.strip() and not s.strip().isdigit()), ""),
                     "khoahoc": [s.strip() for s in map(str, kh) if s.strip()],
                     "diadiem": c.get("DIADIEM") or "",
-                    "buoi": len(vals(c.get("TRALOI"))),
+                    "bdsk": c.get("NGAYBDSK"),
+                    "ktsk": c.get("NGAYKTSK"),
+                    "gio": c.get("THOIGIANBD") or "",
+                    # lua chon dang ky duoc (trang chi hien HT_TRENTKB==1; "Ban to chuc"/"Khong dang ky" bi an)
+                    "opts": [{"id": t.get("ID"), "ten": t.get("NOIDUNG"), "diem": t.get("DIEM"), "max": t.get("SOLUONGMAX")}
+                             for t in vals(c.get("TRALOI"))
+                             if str(t.get("HT_TRENTKB")) == "1" and t.get("DADUYET") == 1],
                 }
 
 
@@ -81,13 +87,19 @@ def eligible(e, user):  # theo D() trong JS cua trang (doan: khoa gioi han so vo
     return not (e["khoahoc"] and k and k not in e["khoahoc"] and "0" not in e["khoahoc"])
 
 
-def fmt(ts):
-    return datetime.fromtimestamp(ts).strftime("%d/%m %H:%M") if ts else "?"
+def fmt(ts, hm=True):
+    return datetime.fromtimestamp(ts, VN).strftime("%d/%m %H:%M" if hm else "%d/%m") if ts else "?"
 
 
-def describe(e):
-    return (f"{e['title']}\nDieu {e['dieu']} · +{e['diem']}d · {e['buoi']} buoi\n"
-            f"Dang ky: {fmt(e['bd'])} -> {fmt(e['kt'])}\n{e['diadiem']}")
+def describe(e, user):
+    ngay = fmt(e["bdsk"], False) + (f" → {fmt(e['ktsk'], False)}" if e["ktsk"] != e["bdsk"] else "")
+    kh = ", ".join(e["khoahoc"]) if e["khoahoc"] and "0" not in e["khoahoc"] else "tất cả khóa"
+    diem = " ".join(f"+{p}đ" for p in sorted({o["diem"] for o in e["opts"]}, reverse=True))
+    return (f"{e['title']}\n"
+            f"Điều {e['dieu']} · {diem}\n"
+            f"Tổ chức: {ngay} ({e['gio']}) · {e['diadiem']}\n"
+            f"Đăng ký: {fmt(e['bd'], False)} → {fmt(e['kt'], False)} (như trang trường hiển thị)\n"
+            f"Dành cho: khoa {e['khoa'] or 'tất cả'}, khóa {kh} → hợp với sếp (khoa {user.get('madv')}, khóa {user.get('khoahoc')})")
 
 
 def diff(props, state):
@@ -102,13 +114,13 @@ def diff(props, state):
         old = seen.get(str(e["id"]))
         if not first:
             if old is None:
-                msgs.append(("MO CONG (moi) " if is_open else "SU KIEN MOI ") + "\n" + describe(e))
+                msgs.append(("🟢 SỰ KIỆN MỚI, ĐANG MỞ ĐĂNG KÝ" if is_open else "🆕 SỰ KIỆN MỚI") + "\n" + describe(e, user))
             elif is_open and not old["open"]:
-                msgs.append("MO CONG\n" + describe(e))
+                msgs.append("🟢 MỞ CỔNG ĐĂNG KÝ\n" + describe(e, user))
         seen[str(e["id"])] = {"open": bool(is_open)}
     if first:
         n_open = sum(v["open"] for v in seen.values())
-        msgs.append(f"Bat dau canh: {len(evs)} su kien hop Khoa/Khoa hoc, {n_open} dang mo.")
+        msgs.append(f"Bắt đầu canh: {len(evs)} sự kiện hợp khoa/khóa của sếp, {n_open} đang mở.")
     return msgs
 
 
@@ -145,7 +157,9 @@ def selftest():
     def ev(i, bd, kt, khoa="", gh="0", ok=1):
         return {"ID": i, "CAUHOI": f"<b>SK{i}</b>", "DIEMMAX": 3, "THOIGIANBDDKY": bd, "THOIGIANKTDKY": kt,
                 "DADUYET": ok, "MAKHOA": khoa or None, "SVKHOADCDKY": gh, "DOITUONG_KHOAHOC": "2024,2025",
-                "DIADIEM": "HT", "TRALOI": {"1": {}, "2": {}}}
+                "DIADIEM": "HT", "NGAYBDSK": 1797613200, "NGAYKTSK": 1797613200, "THOIGIANBD": "8 giờ 30",
+                "TRALOI": {"1": {"ID": 9, "NOIDUNG": "Tham gia", "DIEM": 3, "HT_TRENTKB": 1, "DADUYET": 1, "SOLUONGMAX": 250},
+                           "2": {"ID": 10, "NOIDUNG": "Ban tổ chức", "DIEM": 5, "HT_TRENTKB": 0, "DADUYET": 1, "SOLUONGMAX": -1}}}
 
     def props(now, cs):
         return {"current_timestamp": now, "auth": {"user": {"madv": "QT", "khoahoc": "2024"}},
@@ -154,13 +168,18 @@ def selftest():
     st = {}
     a, b = ev(1, 100, 200), ev(2, 100, 200, khoa="KT", gh="1")  # b: chi danh cho khoa KT -> bo
     m = diff(props(150, [a, b]), st)
-    assert len(m) == 1 and "1 su kien" in m[0] and "1 dang mo" in m[0], m
+    assert len(m) == 1 and "1 sự kiện" in m[0] and "1 đang mở" in m[0], m
     assert diff(props(160, [a, b]), st) == []  # khong doi -> im lang
     c = ev(3, 300, 400)
     m = diff(props(250, [a, b, c]), st)
-    assert len(m) == 1 and "SU KIEN MOI" in m[0] and "SK3" in m[0] and "<b>" not in m[0], m
+    assert len(m) == 1 and "SỰ KIỆN MỚI" in m[0] and "SK3" in m[0] and "<b>" not in m[0], m
+    # noi dung tin: ngay to chuc (gio VN, khong lech theo may), diem, chi hien lua chon dang ky duoc
+    assert "Tổ chức: 19/12 (8 giờ 30)" in m[0] and "+5đ" not in m[0], m  # +5 la lua chon an "Ban to chuc"
+    assert "\nĐiều 3 · +3đ\n" in m[0], m
+    assert "khoa QT, khóa 2024" in m[0], m  # user gia lap trong props() la khoa QT
+    assert fmt(1796058000) == "01/12 00:00"
     m = diff(props(350, [a, c]), st)
-    assert len(m) == 1 and m[0].startswith("MO CONG") and "SK3" in m[0], m
+    assert len(m) == 1 and "MỞ CỔNG" in m[0] and "SK3" in m[0], m
     assert diff(props(360, [a, c]), st) == []
     print("selftest OK")
 
