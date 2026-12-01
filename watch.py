@@ -213,8 +213,9 @@ def notify(env, text, rows=None):
 def parse_cmd(text):
     """Chu go hoac du lieu nut bam -> ("ds",) | ("dk", ma, so|None) | ("pick", ma, None); khac -> None.
     'dk 107', '/dk 5945 2', 'dk:5945:2' (nut), 'pick:5945' (nut), 'ds' / 'sk'."""
-    w = (text or "").strip().lstrip("/").lower().replace(":", " ").split()
-    if w and w[0] in ("ds", "sk", "list") and len(w) == 1:
+    t = (text or "").strip().lower()
+    w = t.lstrip("/").replace(":", " ").split()
+    if (w and w[0] in ("ds", "sk", "list") and len(w) == 1) or t.endswith("danh sách sự kiện"):  # nut ban phim duoi o chat
         return ("ds",)
     if len(w) >= 2 and w[0] in ("dk", "pick") and w[1].isdigit():
         return w[0], int(w[1]), int(w[2]) if len(w) > 2 and w[2].isdigit() else None
@@ -361,7 +362,7 @@ def selftest():
     # --- buoc B: lenh Telegram, nut bam, dang ky (post_dk va notify bi thay, khong goi mang) ---
     assert parse_cmd("dk 107") == ("dk", 107, None) and parse_cmd("/DK 5945 2") == ("dk", 5945, 2)
     assert parse_cmd("dk:5945:2") == ("dk", 5945, 2) and parse_cmd("pick:5945") == ("pick", 5945, None)
-    assert parse_cmd("ds") == ("ds",) and parse_cmd("/sk") == ("ds",)
+    assert parse_cmd("ds") == ("ds",) and parse_cmd("/sk") == ("ds",) and parse_cmd("📋 Danh sách sự kiện") == ("ds",)
     assert parse_cmd("hi") is None and parse_cmd("dk abc") is None and parse_cmd("ds 3") is None
     assert merge_cookies("a=1; b=2", ["b=9; path=/", "XSRF-TOKEN=x%3D; secure"]) == "a=1; b=9; XSRF-TOKEN=x%3D"
     p = props(150, [a, b])
