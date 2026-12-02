@@ -67,13 +67,13 @@ def merge_cookies(cookie, set_cookies):
     return "; ".join(f"{k}={v}" for k, v in jar.items())
 
 
-def post_dk(env, e, o):
-    """Gui lenh dang ky y nhu nut DANG KY tren trang (Inertia POST). Tra props trang sau khi gui."""
+def post_dk(env, e, o, huy=False):
+    """Gui lenh dang ky (huy=True: HUY dang ky, cung dang du lieu) y nhu nut tren trang (Inertia POST). Tra props trang sau khi gui."""
     cookie = merge_cookies(env["COOKIE"], get_page(env)[1])  # lay XSRF-TOKEN moi
     xsrf = urllib.parse.unquote(dict(p.strip().split("=", 1) for p in cookie.split(";"))["XSRF-TOKEN"])
     body = json.dumps({"iddieu": e["iddieu"], "idcauhoi": e["id"], "idtraloi": o["id"], "d": o["diem"]}).encode()
     req = urllib.request.Request(
-        env.get("BASE", BASE) + "/diemrl/sv_dkthamgiask", body, method="POST",
+        env.get("BASE", BASE) + ("/diemrl/sv_xoadkthamgiask" if huy else "/diemrl/sv_dkthamgiask"), body, method="POST",
         headers={"Cookie": cookie, "X-XSRF-TOKEN": xsrf, "X-Requested-With": "XMLHttpRequest",
                  "Content-Type": "application/json", "Accept": "text/html", **UA})
     try:
@@ -172,6 +172,23 @@ def listing(props):
     return ("\n\n".join(lines) or "Không có sự kiện nào đang mở hoặc sắp mở hợp với sếp."), rows
 
 
+def dadk_listing(props):
+    """Tin 'dadk': cac su kien sep da dang ky. Trang chi cho huy luc cong dang ky con mo (giong is_open) -> chi co nut Huy khi con mo."""
+    now, user, done = props["current_timestamp"], props["auth"]["user"], registered_ids(props)
+    lines, rows = [], []
+    for e in sorted((e for e in events(props) if eligible(e, user)), key=lambda e: e["bdsk"] or 0):
+        for i, o in enumerate(e["opts"], 1):
+            if o["id"] not in done:
+                continue
+            can = is_open(e, now)
+            st = f"🟢 còn hủy được đến {fmt(e['kt'])}" if can else "🔒 hết hạn hủy"
+            lines.append(f"{st} · Mã {e['id']} · Điều {e['dieu']} · +{o['diem']}đ\n{e['title']} ({o['ten']})\n"
+                         f"Tổ chức {fmt(e['bdsk'], False)} ({e['gio']}) · {e['diadiem']}")
+            if can:
+                rows.append([(f"❌ Hủy · {e['title'][:26]}", f"huy:{e['id']}:{i}")])
+    return ("\n\n".join(lines) or "Sếp chưa đăng ký sự kiện nào."), rows
+
+
 def diff(props, state):
     """So voi lan truoc, tra ve danh sach (tin, nut) can gui. Lan dau chi gui tom tat."""
     now, user, done = props["current_timestamp"], props["auth"]["user"], registered_ids(props)
@@ -211,13 +228,17 @@ def notify(env, text, rows=None):
 
 
 def parse_cmd(text):
-    """Chu go hoac du lieu nut bam -> ("ds",) | ("dk", ma, so|None) | ("pick", ma, None); khac -> None.
-    'dk 107', '/dk 5945 2', 'dk:5945:2' (nut), 'pick:5945' (nut), 'ds' / 'sk'."""
+    """Chu go hoac du lieu nut bam -> ("ds",) | ("dadk",) | ("thoi",) | ("dk"|"pick"|"huy"|"huyok", ma, so|None); khac -> None.
+    'dk 107', '/dk 5945 2', 'dk:5945:2' (nut), 'pick:5945' (nut), 'ds' / 'sk', 'dadk', 'huy:5945:1' / 'huyok:5945:1' (nut)."""
     t = (text or "").strip().lower()
     w = t.lstrip("/").replace(":", " ").split()
+    if t.endswith("sự kiện đã đăng ký") or w == ["dadk"]:  # nut ban phim duoi o chat
+        return ("dadk",)
+    if w == ["thoi"]:
+        return ("thoi",)
     if (w and w[0] in ("ds", "sk", "list") and len(w) == 1) or t.endswith("danh sách sự kiện"):  # nut ban phim duoi o chat
         return ("ds",)
-    if len(w) >= 2 and w[0] in ("dk", "pick") and w[1].isdigit():
+    if len(w) >= 2 and w[0] in ("dk", "pick", "huy", "huyok") and w[1].isdigit():
         return w[0], int(w[1]), int(w[2]) if len(w) > 2 and w[2].isdigit() else None
 
 
@@ -273,10 +294,38 @@ def handle(env, props, cmds):
         if kind == "ds":
             notify(env, *listing(props))
             continue
+        if kind == "dadk":
+            notify(env, *dadk_listing(props))
+            continue
+        if kind == "thoi":
+            notify(env, "Ok, giữ nguyên đăng ký.")
+            continue
         eid, idx = a
         e = evs.get(eid)
         if not e:
             notify(env, f"Không thấy sự kiện mã {eid} nào hợp với khoa/khóa của sếp.")
+            continue
+        if kind in ("huy", "huyok"):  # trang chi cho huy luc cong dang ky con mo
+            o = e["opts"][idx - 1] if idx and 1 <= idx <= len(e["opts"]) else None
+            if not o or o["id"] not in done:
+                notify(env, f"{e['title']}\nSếp chưa đăng ký lựa chọn này (hoặc đã hủy rồi).")
+            elif not is_open(e, now):
+                notify(env, f"{e['title']}\n🔒 Đã hết hạn hủy (cổng đăng ký đã đóng).")
+            elif kind == "huy":
+                notify(env, f"Hủy đăng ký?\n{e['title']} ({o['ten']}, +{o['diem']}đ)",
+                       [[("✅ Có, hủy", f"huyok:{eid}:{idx}"), ("↩️ Thôi", "thoi")]])
+            else:
+                try:
+                    p = post_dk(env, e, o, huy=True)
+                except Exception as ex:
+                    notify(env, f"❌ Hủy lỗi: {ex!r}\n{e['title']}")
+                    continue
+                fl = p.get("flash") or {}
+                gone = o["id"] not in registered_ids(p)
+                notify(env, ("✅ Đã hủy" if gone else "❌ Chưa hủy được") + f": {e['title']} ({o['ten']})\n"
+                       + str(fl.get("success") or fl.get("error") or ""))
+                if gone:
+                    done.discard(o["id"])
             continue
         if not is_open(e, now):
             notify(env, f"{e['title']}\nSự kiện chưa mở hoặc đã đóng đăng ký.")
@@ -301,6 +350,10 @@ def handle(env, props, cmds):
 
 def main():
     env = load_env()
+    if "--kb" in sys.argv:  # gui 1 lan: ban phim duoi o chat Telegram (2 nut), roi thoat
+        kb = {"keyboard": [["📋 Danh sách sự kiện", "✅ Sự kiện đã đăng ký"]], "resize_keyboard": True}
+        tg_call(env, "sendMessage", chat_id=env["TG_CHAT_ID"], text="Đã cập nhật nút bên dưới.", reply_markup=json.dumps(kb))
+        return
     once = "--once" in sys.argv
     cli = []
     if "--dk" in sys.argv:
@@ -400,6 +453,32 @@ def selftest():
     assert posted == [(1, 9, 3)], posted
     assert sent[0][0].startswith("✅") and "Không thấy" in sent[1][0] and "Không thấy" in sent[2][0] and "đã đóng" in sent[3][0], sent
     assert "Mã 1" in sent[4][0] and sent[5][1] == [[("Tham gia (+3đ)", "dk:1:1")]], sent
+
+    # --- huy dang ky (post_dk bi thay, KHONG goi mang) ---
+    assert parse_cmd("dadk") == ("dadk",) and parse_cmd("✅ Sự kiện đã đăng ký") == ("dadk",) and parse_cmd("thoi") == ("thoi",)
+    assert parse_cmd("huy:5945:1") == ("huy", 5945, 1) and parse_cmd("huyok:7:2") == ("huyok", 7, 2) and parse_cmd("huy") is None
+    text, rows = dadk_listing(props(350, [a, c]))  # chua dang ky gi
+    assert "chưa đăng ký" in text and not rows, text
+    r = props(150, [a]) | {"kqdg": [{"IDTRALOI": 9}]}  # a dang mo (100-200) + da dang ky -> co nut Huy
+    text, rows = dadk_listing(r)
+    assert "còn hủy được" in text and "Mã 1" in text and rows == [[("❌ Hủy · SK1", "huy:1:1")]], (text, rows)
+    text, rows = dadk_listing(props(250, [a]) | {"kqdg": [{"IDTRALOI": 9}]})  # qua han dang ky -> khong nut
+    assert "hết hạn hủy" in text and not rows, (text, rows)
+    sent, posted = [], []
+    g["notify"] = lambda env, t, rows=None: sent.append((t, rows))
+    g["post_dk"] = lambda env, e, o, huy=False: posted.append((e["id"], o["id"], huy)) or {"flash": {"success": "ok"}, "kqdg": []}
+    try:
+        handle({}, r, [("huy", 1, 1)])                                       # moi hoi xac nhan, CHUA huy
+        handle({}, r, [("thoi",)])
+        handle({}, p, [("huyok", 1, 1)])                                     # p: chua dang ky -> KHONG huy
+        handle({}, props(250, [a]) | {"kqdg": [{"IDTRALOI": 9}]}, [("huyok", 1, 1)])  # qua han -> KHONG huy
+        assert posted == [], posted
+        handle({}, r, [("huyok", 1, 1)])                                     # xac nhan -> huy that (gia)
+    finally:
+        g["notify"], g["post_dk"] = old
+    assert posted == [(1, 9, True)], posted
+    assert sent[0][1] == [[("✅ Có, hủy", "huyok:1:1"), ("↩️ Thôi", "thoi")]] and "giữ nguyên" in sent[1][0], sent
+    assert "chưa đăng ký" in sent[2][0] and "hết hạn hủy" in sent[3][0] and sent[4][0].startswith("✅ Đã hủy"), sent
     print("selftest OK")
 
 
