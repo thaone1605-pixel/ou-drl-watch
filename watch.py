@@ -200,11 +200,15 @@ def diff(props, state):
         op = is_open(e, now)
         old = seen.get(str(e["id"]))
         rows = reg_rows(e) if op and not any(o["id"] in done for o in e["opts"]) else None
+        watched = state.setdefault("watch", [])
         if not first:
             if old is None:
+                if not op and e["ok"] and e["opts"] and (e["bd"] or 0) > now:  # chua mo, sap mo -> nut theo doi lich dang ky
+                    rows = [[("🔔 Theo dõi lịch đăng ký", f"theo:{e['id']}")]]
                 msgs.append((("🟢 SỰ KIỆN MỚI, ĐANG MỞ ĐĂNG KÝ" if op else "🆕 SỰ KIỆN MỚI") + "\n" + describe(e, user), rows))
-            elif op and not old["open"]:
-                msgs.append(("🟢 MỞ CỔNG ĐĂNG KÝ\n" + describe(e, user), rows))
+            elif op and not old["open"] and e["id"] in watched:  # chi bao gio mo cong cho su kien sep bam theo doi
+                watched.remove(e["id"])
+                msgs.append(("🟢 MỞ CỔNG ĐĂNG KÝ (sếp đang theo dõi)\n" + describe(e, user), rows))
         seen[str(e["id"])] = {"open": op}
     if first:
         n_open = sum(v["open"] for v in seen.values())
@@ -238,7 +242,7 @@ def parse_cmd(text):
         return ("thoi",)
     if (w and w[0] in ("ds", "sk", "list") and len(w) == 1) or t.endswith("danh sách sự kiện"):  # nut ban phim duoi o chat
         return ("ds",)
-    if len(w) >= 2 and w[0] in ("dk", "pick", "huy", "huyok") and w[1].isdigit():
+    if len(w) >= 2 and w[0] in ("dk", "pick", "huy", "huyok", "theo") and w[1].isdigit():
         return w[0], int(w[1]), int(w[2]) if len(w) > 2 and w[2].isdigit() else None
 
 
@@ -286,7 +290,8 @@ def registered_ids(props):
     return {k.get("IDTRALOI") or k.get("idtraloi") for k in props.get("kqdg") or []}
 
 
-def handle(env, props, cmds):
+def handle(env, props, cmds, state=None):
+    state = {} if state is None else state
     now, user = props["current_timestamp"], props["auth"]["user"]
     evs = {e["id"]: e for e in events(props) if eligible(e, user)}
     done = registered_ids(props)
@@ -304,6 +309,16 @@ def handle(env, props, cmds):
         e = evs.get(eid)
         if not e:
             notify(env, f"Không thấy sự kiện mã {eid} nào hợp với khoa/khóa của sếp.")
+            continue
+        if kind == "theo":
+            if is_open(e, now):
+                notify(env, f"{e['title']}\nSự kiện này đã mở đăng ký rồi, đăng ký luôn nhé.", reg_rows(e) if e["opts"] else None)
+            elif not e["ok"] or not e["bd"] or e["bd"] <= now:
+                notify(env, f"{e['title']}\nSự kiện này không còn lịch mở đăng ký để theo dõi.")
+            else:
+                if eid not in state.setdefault("watch", []):
+                    state["watch"].append(eid)
+                notify(env, f"🔔 Đã theo dõi: {e['title']}\nMở đăng ký lúc {fmt(e['bd'])}, tới giờ em báo kèm nút đăng ký.")
             continue
         if kind in ("huy", "huyok"):  # trang chi cho huy luc cong dang ky con mo
             o = e["opts"][idx - 1] if idx and 1 <= idx <= len(e["opts"]) else None
@@ -365,7 +380,7 @@ def main():
     while True:
         try:
             props = fetch_props(env)
-            handle(env, props, cli or tg_commands(env, state))  # --dk la thu tay: khong doc Telegram
+            handle(env, props, cli or tg_commands(env, state), state)  # --dk la thu tay: khong doc Telegram
             cli = []
             for text, rows in diff(props, state):
                 notify(env, text, rows)
@@ -408,8 +423,10 @@ def selftest():
     assert "\nĐiều 3 · +3đ\n" in m[0], m
     assert "khoa QT, khóa 2024" in m[0], m  # user gia lap trong props() la khoa QT
     assert fmt(1796058000) == "01/12 00:00"
+    assert D(props(350, [a, c]), copy_st := json.loads(json.dumps(st))) == []  # c mo cong nhung sep KHONG theo doi -> im
+    st["watch"] = [3]                                                        # sep da bam "Theo doi" c
     m = D(props(350, [a, c]), st)
-    assert len(m) == 1 and "MỞ CỔNG" in m[0] and "SK3" in m[0], m
+    assert len(m) == 1 and "MỞ CỔNG" in m[0] and "SK3" in m[0] and st["watch"] == [], m
     assert D(props(360, [a, c]), st) == []
 
     # --- buoc B: lenh Telegram, nut bam, dang ky (post_dk va notify bi thay, khong goi mang) ---
@@ -428,8 +445,9 @@ def selftest():
     assert reg_rows(multi)[0][0][1] == "pick:1" and pick_rows(multi)[0][1][1] == "dk:1:2"
     s2 = {}
     diff(props(150, [a]), s2)
-    ((_, rows),) = diff(props(250, [a, c]), s2)  # c moi nhung chua mo (bd=300) -> khong nut
-    assert rows is None
+    ((_, rows),) = diff(props(250, [a, c]), s2)  # c moi nhung chua mo (bd=300) -> nut Theo doi, khong nut Dang ky
+    assert rows == [[("🔔 Theo dõi lịch đăng ký", "theo:3")]], rows
+    s2["watch"] = [3]
     ((_, rows),) = diff(props(350, [a, c]), s2)  # c mo cong -> co nut
     assert rows == [[("✅ Đăng ký +3đ", "dk:3")]], rows
     text, rows = listing(props(350, [a, c]))  # a da qua han -> khong hien
@@ -479,6 +497,19 @@ def selftest():
     assert posted == [(1, 9, True)], posted
     assert sent[0][1] == [[("✅ Có, hủy", "huyok:1:1"), ("↩️ Thôi", "thoi")]] and "giữ nguyên" in sent[1][0], sent
     assert "chưa đăng ký" in sent[2][0] and "hết hạn hủy" in sent[3][0] and sent[4][0].startswith("✅ Đã hủy"), sent
+    # --- theo doi lich dang ky ---
+    assert parse_cmd("theo:3") == ("theo", 3, None) and parse_cmd("theo") is None
+    sent, ws = [], {}
+    g["notify"] = lambda env, t, rows=None: sent.append((t, rows))
+    try:
+        pp = props(150, [a, c])  # a dang mo (100-200), c chua mo (300)
+        handle({}, pp, [("theo", 3, None), ("theo", 3, None)], ws)   # bam 2 lan -> chi 1 muc
+        handle({}, pp, [("theo", 1, None), ("theo", 9, None)], ws)   # 1: da mo -> nut Dang ky; 9: khong co
+    finally:
+        g["notify"] = old[0]
+    assert ws["watch"] == [3], ws
+    assert "Đã theo dõi" in sent[0][0] and "đã mở đăng ký" in sent[2][0] and sent[2][1] == [[("✅ Đăng ký +3đ", "dk:1")]], sent
+    assert "Không thấy" in sent[3][0], sent
     print("selftest OK")
 
 
